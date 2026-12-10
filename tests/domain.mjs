@@ -1,0 +1,21 @@
+import ts from'typescript';import fs from'node:fs/promises';import assert from'node:assert/strict';
+const s=ts.transpile(await fs.readFile('src/domain.ts','utf8'),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022});await fs.writeFile('tests/runtime.mjs',s);const m=await import('./runtime.mjs');try{
+let d=m.seed();assert.equal(m.validate(d),true);assert.equal(d.pos.reduce((n,p)=>n+m.totals(p).total,0),428500000);assert.equal(d.prs.filter(r=>r.status==='Menunggu Approval').length,12);assert.equal(d.vendors.length,124);assert.equal(m.matchInvoice(d,d.invoices[0]).status,'MISMATCH');
+const actors=Object.fromEntries(['admin','employee','manager','finance','procurement','vendor'].map(role=>[role,{role,name:'Bos Keren',vendorId:'v0'}]));
+const change=(action,input,role='admin')=>d=m.transition(d,action,input,actors[role]);
+assert.throws(()=>m.transition(d,'po.create',{rfqId:'rfq0'},actors.employee));
+change('pr.create',{title:'QA pengadaan',department:'IT',category:'IT',budgetId:'b0',project:'QA',needed:m.shift(20),priority:'Normal',note:'',attachments:[],items:[{id:'qa-item',name:'Paket uji',qty:2,price:1000000,unit:'unit'}],submit:true},'employee');const pr=d.prs[0];
+assert.throws(()=>m.transition(d,'approve.finance',{id:pr.id},actors.finance));change('approve.manager',{id:pr.id},'manager');change('approve.finance',{id:pr.id},'finance');assert.equal(d.prs.find(r=>r.id===pr.id).status,'Disetujui');const commitment=m.committed(d,'b0');
+change('rfq.create',{prId:pr.id,title:'RFQ QA',description:'Uji',vendors:['v0','v1'],items:pr.items,needed:m.shift(20),deadline:m.shift(3),terms:'Demo'},'procurement');const rfq=d.rfqs[0];
+change('quote.create',{vendorId:'v0',rfqId:rfq.id,items:[{id:'qa-q',name:'Paket uji',qty:2,price:900000,unit:'unit'}],days:5,paymentDays:30,warranty:12,quality:1,service:1,compliance:1,notes:''},'vendor');const quote=d.quotes.at(-1);assert.equal(quote.quality,94);change('quote.select',{id:quote.id},'procurement');change('po.create',{rfqId:rfq.id,taxRate:0,discount:0},'procurement');const p=d.pos[0];assert.equal(m.committed(d,'b0'),commitment);change('po.approve',{id:p.id},'finance');assert.equal(m.committed(d,'b0'),commitment-2000000+1800000);change('po.send',{id:p.id},'procurement');
+assert.throws(()=>m.transition(d,'receive',{poId:p.id,date:m.today(),items:[{itemId:p.items[0].id,received:3,damaged:0}]},actors.procurement));
+change('receive',{poId:p.id,date:m.today(),note:'Demo',items:[{itemId:p.items[0].id,received:2,damaged:1}]},'procurement');assert.equal(m.received(d,p.id,p.items[0].id).accepted,1);
+change('invoice.create',{number:'QA-INV-001',poId:p.id,date:m.today(),due:m.shift(30),items:[{itemId:p.items[0].id,qty:1,price:900000}],taxRate:0,discount:0,note:''},'finance');const inv=d.invoices[0];assert.equal(m.matchInvoice(d,inv).status,'MATCH');change('invoice.approve',{id:inv.id},'finance');change('invoice.pay',{id:inv.id,reference:'DEMO-TEST'},'finance');assert.equal(d.invoices[0].status,'Dibayar');
+change('invoice.create',{number:'QA-INV-002',poId:p.id,date:m.today(),due:m.shift(30),items:[{itemId:p.items[0].id,qty:1,price:900000}],taxRate:0,discount:0,note:''},'finance');assert.equal(m.matchInvoice(d,d.invoices[0]).status,'MISMATCH');assert.throws(()=>m.transition(d,'invoice.approve',{id:d.invoices[0].id},actors.finance));assert.throws(()=>m.transition(d,'po.cancel',{id:p.id},actors.procurement));
+assert.throws(()=>m.transition(d,'budget.edit',{id:'b0',amount:1},actors.finance));
+const vendorView=m.scope(d,'vendor',actors.vendor);assert.ok(vendorView.pos.every(p=>p.vendorId==='v0'));assert.equal(vendorView.prs.length,0);assert.equal(vendorView.users.length,0);
+assert.equal(m.savings({...d,pos:[d.pos.find(x=>x.id===p.id)]}),200000);assert.equal(d.audit[0].actor,'Bos Keren');
+assert.throws(()=>m.transition(d,'pr.create',{title:'Unsafe',department:'IT',category:'IT',budgetId:'b0',needed:m.shift(20),items:[{name:'Large',qty:9007199254740991,price:2}]},actors.admin));
+let n=structuredClone(d);n.settings.priceWeight=100;assert.throws(()=>m.validate(n));
+console.log('PASS: demo totals, roles, staged approval, budget reservations, vendor scoring, linked PO, partial receiving, damaged goods, 3-way match, duplicate billing guard, payments, cancellation, vendor scope, savings, audit.');
+}finally{await fs.unlink('tests/runtime.mjs')}

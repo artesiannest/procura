@@ -1,0 +1,2 @@
+[functions.procura-api]
+verify_jwt = false
